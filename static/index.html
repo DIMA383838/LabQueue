@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fc">
+  <title>ЛабОчередь</title>
+  <link rel="icon" href="/static/logo.png" type="image/png">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body data-mode="local">
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" id="brand-link" href="/" aria-label="ЛабОчередь, главная">
+        <img src="/static/logo.png" width="36" height="36" alt="">
+        <span>ЛабОчередь</span>
+      </a>
+      <nav class="header-nav" aria-label="Навигация">
+        <a class="home-link" id="home-link" href="/" hidden></a>
+        <a class="home-link header-cabinet" id="cabinet-link" href="/dashboard" hidden>Кабинет преподавателя <span aria-hidden="true">↗</span></a>
+        <button class="button quiet header-signout" id="sign-out" type="button" hidden>Выйти</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container main" id="main">
+    <noscript><p class="notice notice-error">Для работы ЛабОчереди включите JavaScript в браузере.</p></noscript>
+    <section id="loading" class="panel unavailable" hidden>
+      <h1>Открываем очередь…</h1>
+    </section>
+    <section id="unavailable" class="panel unavailable" hidden>
+      <h1>Не удалось открыть очередь</h1>
+      <p class="subtle" id="unavailable-message"></p>
+      <div class="button-row">
+        <button class="button primary" type="button" id="unavailable-retry" hidden>Повторить</button>
+        <a class="button secondary" id="unavailable-back" href="/">На главную</a>
+      </div>
+    </section>
+
+    <section id="home" hidden>
+      <div class="hero home-hero">
+        <div class="hero-content">
+          <h1>Очередь на сдачу<br class="desktop-break"> лабораторных</h1>
+          <p>Запишитесь с телефона и подойдите к преподавателю, когда наступит ваша очередь.</p>
+        </div>
+        <div class="hero-pattern" aria-hidden="true"><i></i><i></i><i></i></div>
+      </div>
+      <div class="public-layout">
+        <section class="panel role-card code-card" aria-labelledby="student-heading">
+          <h2 id="student-heading">Найти занятие</h2>
+          <p class="subtle">Введите код, который дал преподаватель.</p>
+          <form id="code-form" class="form-stack" method="get" action="/lookup">
+            <label for="join-code">Код занятия</label>
+            <input id="join-code" name="code" class="code-input" minlength="6" maxlength="6"
+                   pattern="[23456789A-HJ-NP-Za-hj-np-z]{6}" required spellcheck="false" autocomplete="off"
+                   autocapitalize="characters" placeholder="K7MN4P">
+            <p class="feedback" id="code-error" role="alert" hidden></p>
+            <button type="submit" class="button primary">Перейти к записи <span aria-hidden="true">→</span></button>
+          </form>
+        </section>
+      </div>
+    </section>
+
+    <section id="dashboard" hidden>
+      <div class="hero dashboard-hero">
+        <div class="hero-content">
+          <p class="role-label" id="dashboard-person"></p>
+          <h1>Кабинет преподавателя</h1>
+          <div class="hero-meta">
+            <span class="pill" id="portal-state" role="status">Подключаем интернет</span>
+            <a class="hero-link" id="public-portal" target="_blank" rel="noopener" hidden>Страница для студентов <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+        <div class="hero-pattern" aria-hidden="true"><i></i><i></i><i></i></div>
+      </div>
+
+      <div class="dashboard-grid">
+        <div class="board-column">
+          <section class="panel subject-panel" aria-labelledby="subjects-heading">
+            <div class="section-heading"><h2 id="subjects-heading">Мои предметы</h2><span class="count" id="subject-count">0</span></div>
+            <div class="empty-state" id="empty-subjects" hidden>
+              <p>Добавьте первый предмет</p>
+              <p class="subtle">У каждого предмета будет своя очередь с кодом и QR для студентов.</p>
+            </div>
+            <div class="subject-list" id="subject-list"></div>
+            <p class="feedback" id="lesson-error" role="alert" hidden></p>
+          </section>
+
+          <section class="panel recent-panel" id="recent-panel" aria-labelledby="recent-heading" hidden>
+            <div class="section-heading"><h2 id="recent-heading">Занятия</h2><span class="count" id="recent-count">0</span></div>
+            <ul class="recent-list" id="recent-list"></ul>
+          </section>
+
+          <section class="panel action-panel instructor-panel" id="instructor-panel" aria-labelledby="instructor-heading" hidden>
+            <h2 id="instructor-heading">Преподаватели</h2>
+            <p class="subtle">У каждого будет свой кабинет с предметами и очередями.</p>
+            <form id="instructor-form" class="form-stack instructor-form">
+              <div class="instructor-input">
+                <label for="instructor-name">Имя преподавателя</label>
+                <input id="instructor-name" name="name" maxlength="60" required placeholder="Ирина Соколова">
+              </div>
+              <button type="submit" class="button secondary">Создать личную ссылку <span aria-hidden="true">↗</span></button>
+              <p class="feedback" id="instructor-error" role="alert" hidden></p>
+            </form>
+            <ul class="instructor-list" id="instructor-list"></ul>
+          </section>
+        </div>
+
+        <aside class="board-column dashboard-sidebar" aria-label="Действия">
+          <section class="panel action-panel" aria-labelledby="new-subject-heading">
+            <h2 id="new-subject-heading">Добавить предмет</h2>
+            <form id="subject-form" class="form-stack">
+              <label for="subject-title">Название предмета</label>
+              <input id="subject-title" name="title" maxlength="70" required placeholder="Программирование">
+              <label for="subject-group">Группа <span class="optional">необязательно</span></label>
+              <input id="subject-group" name="group" maxlength="35" placeholder="ИВТ-21">
+              <p class="feedback" id="subject-error" role="alert" hidden></p>
+              <button type="submit" class="button primary">Добавить предмет <span aria-hidden="true">+</span></button>
+            </form>
+          </section>
+
+          <section class="panel action-panel demo-panel" aria-labelledby="demo-heading">
+            <h2 id="demo-heading">Демо для защиты</h2>
+            <p class="subtle">Откроется очередь с одной тестовой заявкой.</p>
+            <button type="button" class="button secondary" id="start-demo">Открыть демо <span aria-hidden="true">↗</span></button>
+            <p class="feedback" id="demo-error" role="alert" hidden></p>
+          </section>
+        </aside>
+      </div>
+    </section>
+
+    <section id="lesson" hidden>
+      <div class="hero lesson-hero">
+        <div class="hero-content">
+          <p class="role-label" id="lesson-role"></p>
+          <h1 id="lesson-title-display"></h1>
+          <div class="hero-meta">
+            <span class="pill live" id="lesson-open"></span>
+            <span class="hero-code">Код <strong id="lesson-code"></strong></span>
+          </div>
+          <p class="lesson-instructor" id="lesson-instructor" hidden></p>
+        </div>
+        <div class="hero-pattern" aria-hidden="true"><i></i><i></i><i></i></div>
+      </div>
+
+      <div class="connection" role="status" id="connection" hidden>Связь с сервером прервалась. Обновляем данные автоматически.</div>
+      <div class="lesson-grid" id="teacher" hidden>
+        <section class="stats" aria-label="Сводка по очереди">
+          <div class="stat"><span>Ожидают</span><strong id="stat-waiting">0</strong></div>
+          <div class="stat"><span>На проверке</span><strong id="stat-called">0</strong></div>
+          <div class="stat"><span>Проверено</span><strong id="stat-done">0</strong></div>
+        </section>
+
+        <div class="board-column">
+          <section class="panel session-card" aria-labelledby="current-heading">
+            <div class="section-heading">
+              <h2 id="current-heading">Сейчас на проверке</h2>
+              <span class="pill reviewing" id="current-badge" hidden>Вызван</span>
+            </div>
+            <div id="review-empty">
+              <p class="subtle" id="current-empty">Никто не вызван.</p>
+              <button type="button" class="button primary" id="call-next">Вызвать следующего <span aria-hidden="true">→</span></button>
+            </div>
+            <div id="review-current" hidden>
+              <p class="current-name" id="current-name"></p>
+              <p class="subtle" id="current-lab"></p>
+              <div class="button-row">
+                <button type="button" class="button primary" id="finish">Завершить проверку</button>
+                <button type="button" class="button secondary" id="mark-missed">Не подошёл</button>
+              </div>
+            </div>
+            <p class="feedback" id="teacher-error" role="alert" hidden></p>
+          </section>
+
+          <section class="panel list-card" aria-labelledby="line-heading">
+            <div class="section-heading"><h2 id="line-heading">В очереди</h2><span class="count" id="waiting-count">0</span></div>
+            <p class="subtle" id="line-empty">Новые заявки появятся здесь.</p>
+            <ol class="ticket-list" id="waiting-list" aria-label="Студенты в порядке записи"></ol>
+          </section>
+
+          <details class="panel history" id="history" hidden>
+            <summary><span>Последние заявки</span><span class="count" id="history-count">0</span></summary>
+            <ul class="ticket-list" id="history-list"></ul>
+          </details>
+        </div>
+
+        <aside class="panel invite" aria-labelledby="invite-heading">
+          <h2 id="invite-heading">Пригласить студентов</h2>
+          <p class="subtle" id="invite-wait" role="status">Подключаем интернет. Ссылка и QR-код появятся здесь.</p>
+          <div id="invite-ready" hidden>
+            <p class="subtle">По QR-коду, ссылке или коду занятия.</p>
+            <button type="button" class="qr" id="expand-qr" aria-label="Показать QR крупно">
+              <img id="qr-image" width="148" height="148" alt="">
+            </button>
+            <div class="invite-code"><span>Код занятия</span><strong id="invite-code"></strong></div>
+            <button type="button" class="button primary" id="show-qr">Показать QR крупно</button>
+            <label for="student-url">Ссылка для студента</label>
+            <input id="student-url" class="invite-input" type="url" readonly>
+            <button type="button" class="button secondary" id="copy-link">Скопировать ссылку</button>
+            <p class="feedback" id="copy-feedback" role="status" hidden></p>
+            <a class="text-link" id="open-student" target="_blank" rel="noopener">Открыть экран студента <span aria-hidden="true">↗</span></a>
+          </div>
+          <div class="invite-controls">
+            <button type="button" class="button quiet" id="toggle-queue">Закрыть запись</button>
+            <p class="feedback" id="toggle-error" role="alert" hidden></p>
+          </div>
+        </aside>
+      </div>
+
+      <div class="student-grid" id="student" hidden>
+        <section class="panel student-card" id="student-join" aria-labelledby="student-join-heading" hidden>
+          <h2 id="student-join-heading">Запись на сдачу</h2>
+          <p class="subtle">Преподаватель увидит ваше имя и номер работы.</p>
+          <form class="form-stack" id="student-form">
+            <label for="student-name">Имя и фамилия</label>
+            <input id="student-name" name="name" maxlength="60" required autocomplete="name" placeholder="Например, Алексей Иванов">
+            <label for="student-lab">Номер лабораторной</label>
+            <input id="student-lab" name="lab" type="number" min="1" max="99" step="1" inputmode="numeric" required placeholder="Например, 4">
+            <p class="feedback" id="join-error" role="alert" hidden></p>
+            <button type="submit" class="button primary">Встать в очередь <span aria-hidden="true">→</span></button>
+          </form>
+        </section>
+
+        <section class="panel student-card ticket-card" id="student-ticket" aria-labelledby="ticket-heading" hidden>
+          <div class="ticket-state" aria-live="polite" aria-atomic="true">
+            <div class="ticket-symbol" id="ticket-symbol" aria-hidden="true"></div>
+            <h2 id="ticket-heading"></h2>
+            <p id="ticket-detail" class="subtle"></p>
+          </div>
+          <p class="ticket-ref" id="ticket-reference"></p>
+          <div class="button-row center">
+            <button type="button" class="button secondary" id="leave-queue" hidden>Выйти из очереди</button>
+            <button type="button" class="button primary" id="join-again" hidden>Записаться снова</button>
+          </div>
+          <p class="feedback" id="leave-error" role="alert" hidden></p>
+        </section>
+
+        <section class="panel student-card" id="student-closed" hidden>
+          <h2>Запись закрыта</h2>
+          <p class="subtle">Если преподаватель откроет запись, форма появится здесь.</p>
+        </section>
+
+        <aside class="panel student-summary" aria-labelledby="student-summary-heading">
+          <h2 id="student-summary-heading">На занятии</h2>
+          <dl>
+            <div><dt>Ожидают</dt><dd id="student-waiting">0</dd></div>
+            <div><dt>На проверке</dt><dd id="student-called">0</dd></div>
+          </dl>
+        </aside>
+      </div>
+    </section>
+  </main>
+  <dialog class="dialog qr-dialog" id="qr-dialog" aria-labelledby="qr-title">
+    <form method="dialog" class="dialog-actions"><button class="button quiet" type="submit" aria-label="Закрыть QR-код">Закрыть ×</button></form>
+    <h2 id="qr-title">Запись на занятие</h2>
+    <p class="subtle" id="qr-lesson"></p>
+    <img id="qr-large" width="360" height="360" alt="QR-код для входа в очередь">
+    <p class="subtle">Код занятия</p>
+    <strong class="display-code" id="qr-code"></strong>
+  </dialog>
+  <dialog class="dialog" id="instructor-dialog" aria-labelledby="invite-instructor-title">
+    <form method="dialog" class="dialog-actions"><button class="button quiet" type="submit" aria-label="Закрыть приглашение">Закрыть ×</button></form>
+    <h2 id="invite-instructor-title">Личная ссылка</h2>
+    <p class="subtle" id="instructor-invite-info"></p>
+    <label for="instructor-url">Вход в кабинет</label>
+    <input id="instructor-url" type="url" readonly>
+    <button class="button primary" id="copy-instructor" type="button">Скопировать ссылку</button>
+    <p class="feedback" id="copy-instructor-feedback" role="status" hidden></p>
+  </dialog>
+</body>
+</html>
