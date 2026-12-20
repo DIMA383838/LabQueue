@@ -3,9 +3,11 @@
 from collections import deque
 from contextlib import contextmanager
 import hashlib
+from http.client import HTTPException
 import json
 from queue import Empty, Queue
 import re
+from secrets import token_hex
 from shutil import which
 import subprocess
 from threading import Thread
@@ -16,14 +18,24 @@ import webbrowser
 
 TUNNEL_HOST = re.compile(r'(?:[a-z0-9][a-z0-9-]*\.)+lhr\.life')
 START_TIMEOUT = 55
+HEALTH_INTERVAL = 12
+PROBE_RETRY_INTERVAL = 4
+MAX_FAILED_PROBES = 3
 
 
 class Portal:
     def __init__(self, root):
         self.workspace = hashlib.sha256(str(root.resolve()).encode('utf-8')).hexdigest()[:16]
+        self.instance = token_hex(12)
+        self.last_origin = None
+        self.address_changed = False
         self.set('connecting')
 
     def set(self, status, origin=None):
+        if origin:
+            if self.last_origin and origin != self.last_origin:
+                self.address_changed = True
+            self.last_origin = origin
         self.state = {'status': status, 'origin': origin}
 
     @property
@@ -85,13 +97,14 @@ def quick_tunnel(executable, root, student_port):
             reader.join(timeout=2)
 
 
-def public_portal_ready(origin):
+def public_portal_ready(origin, instance):
     url = f'{origin}/api/portal'
     try:
         with urlopen(url, timeout=3) as response:
-            state = json.load(response)
-            return response.geturl() == url and isinstance(state, dict) and state.get('public') is True
-    except (OSError, ValueError):
+            state = json.loads(response.read(4096))
+            return (response.geturl() == url and isinstance(state, dict)
+                    and state.get('public') is True and state.get('instance') == instance)
+    except (OSError, ValueError, HTTPException):
         return False
 
 
@@ -111,7 +124,7 @@ def registered_origin(line):
     return None
 
 
-def wait_for_tunnel(process, lines):
+def wait_for_tunnel(process, lines, portal):
     deadline = monotonic() + START_TIMEOUT
     recent = deque(maxlen=6)
     origin = None
@@ -128,7 +141,7 @@ def wait_for_tunnel(process, lines):
                 break
 
         if origin and monotonic() >= next_check:
-            if public_portal_ready(origin):
+            if public_portal_ready(origin, portal.instance):
                 return origin
             next_check = monotonic() + 1
 
@@ -141,45 +154,60 @@ def wait_for_tunnel(process, lines):
 
 
 def watch_tunnel(process, lines, portal):
+    active = portal.origin
     pending = None
-    next_check = 0
+    pending_deadline = 0
+    failures = 0
+    next_check = monotonic() + HEALTH_INTERVAL
     while process.poll() is None:
         try:
             address = registered_origin(lines.get(timeout=0.5))
-            if address and address != portal.origin:
+            if address and address != (pending or active):
                 pending = address
-                portal.set('connecting')
+                pending_deadline = monotonic() + START_TIMEOUT
+                next_check = 0
+                portal.set('reconnecting')
         except Empty:
             pass
-        if pending and monotonic() >= next_check:
-            if public_portal_ready(pending):
-                portal.set('ready', pending)
-                print(f'Новый вход для студентов: {pending}', flush=True)
+        if monotonic() < next_check:
+            continue
+
+        if public_portal_ready(pending or active, portal.instance):
+            if pending:
+                active = pending
                 pending = None
-            next_check = monotonic() + 2
+                portal.set('ready', active)
+                print(f'Актуальный адрес для студентов и преподавателей: {active}', flush=True)
+            failures = 0
+            next_check = monotonic() + HEALTH_INTERVAL
+        elif pending:
+            if monotonic() >= pending_deadline:
+                raise RuntimeError('Новый интернет-адрес не отвечает.')
+            next_check = monotonic() + PROBE_RETRY_INTERVAL
+        else:
+            failures += 1
+            if failures >= MAX_FAILED_PROBES:
+                raise RuntimeError('Публичная страница перестала отвечать через localhost.run.')
+            next_check = monotonic() + PROBE_RETRY_INTERVAL
     raise RuntimeError('Подключение к localhost.run прервалось.')
 
 
 def connect_tunnel(executable, root, port, portal):
-    failures = 0
+    delay = 2
+    print('Подключаем интернет-ссылку…', flush=True)
     while True:
-        portal.set('connecting')
-        print('Подключаем интернет-ссылку…', flush=True)
         try:
             with quick_tunnel(executable, root, port) as (process, lines):
-                address = wait_for_tunnel(process, lines)
+                address = wait_for_tunnel(process, lines, portal)
                 portal.set('ready', address)
-                failures = 0
+                delay = 2
                 print(f'Вход для студентов и преподавателей: {address}', flush=True)
                 watch_tunnel(process, lines, portal)
         except (OSError, RuntimeError) as error:
-            failures += 1
-            if failures >= 3:
-                portal.set('unavailable')
-                raise RuntimeError(str(error)) from error
-            portal.set('connecting')
-            print(f'Интернет-ссылка недоступна. Повторяем подключение ({failures + 1}/3).', flush=True)
-            sleep(2)
+            portal.set('reconnecting')
+            print(f'{error}\nПовторим подключение через {delay} с.', flush=True)
+            sleep(delay)
+            delay = min(delay * 2, 30)
 
 
 def existing_workspace(url, workspace):

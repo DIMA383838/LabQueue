@@ -19,7 +19,7 @@ function newToken() {
   return Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function startStudent(code) {
+export async function startStudent(code, onUnavailable) {
   const key = `labqueue:student:${code}`;
   let token = readStorage(key);
   let showForm = false;
@@ -66,6 +66,7 @@ export async function startStudent(code) {
   const live = await liveState({
     load: () => api(endpoint, { token }),
     render,
+    onUnavailable,
     setBusy: (busy) => {
       joinButton.disabled = busy;
       leaveButton.disabled = busy;

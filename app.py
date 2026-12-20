@@ -17,6 +17,7 @@ from web_page import API_CSP, browser_bundle, screen_page
 
 ROOT = Path(__file__).resolve().parent
 LESSON = re.compile(rf'/api/lessons/({CODE_PATTERN})(?:/(teacher|join|leave|manage|qr\.png))?')
+ORGANIZER_TICKETS = re.compile(rf'/api/organizer/lessons/({CODE_PATTERN})/tickets')
 SCREEN = re.compile(rf'/(?:student|teacher)/{CODE_PATTERN}/?')
 
 
@@ -77,6 +78,8 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.send_header('Connection', 'close')
         self.send_header('Content-Type', mime)
+        if mime.startswith('application/json'):
+            self.send_header('X-LabQueue', '1')
         self.send_header('Content-Length', str(len(content)))
         self.send_header('Cache-Control', cache)
         self.send_header('X-Content-Type-Options', 'nosniff')
@@ -139,6 +142,7 @@ class Handler(BaseHTTPRequestHandler):
         state = portal.state if portal is not None else {'origin': self.request_origin(), 'status': 'ready'}
         return {**state, 'organizer': self.server.local_teacher,
                 'public': self.server.public_portal,
+                'addressChanged': bool(portal is not None and self.server.local_teacher and portal.address_changed),
                 'workspace': portal.workspace if portal is not None and self.server.local_teacher else None}
 
     @staticmethod
@@ -146,6 +150,10 @@ class Handler(BaseHTTPRequestHandler):
         if type(value) is not int or not 1 <= value < 2 ** 63:
             raise QueueError(400, 'Неверный номер записи.')
         return value
+
+    def require_organizer(self):
+        if not self.server.local_teacher or self.token():
+            raise QueueError(404, 'Действие не найдено.')
 
     def get(self, path):
         store = self.server.store
@@ -160,11 +168,19 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if path == '/api/portal':
-            self.respond_json(200, self.portal_state())
+            state = self.portal_state()
+            if self.server.public_portal and self.server.portal is not None:
+                state['instance'] = self.server.portal.instance
+            self.respond_json(200, state)
             return
         if path == '/api/dashboard':
             state = store.dashboard(self.token(), organizer)
             self.respond_json(200, {**state, 'portal': self.portal_state()})
+            return
+        tickets = ORGANIZER_TICKETS.fullmatch(path)
+        if tickets:
+            self.require_organizer()
+            self.respond_json(200, {'tickets': store.organizer_tickets(tickets[1])})
             return
         if path.startswith('/ui/'):
             bundle_path, content, compressed = browser_bundle()
@@ -206,9 +222,21 @@ class Handler(BaseHTTPRequestHandler):
         store = self.server.store
         organizer = self.server.local_teacher
         token = self.token()
+        if path == '/api/organizer/delete':
+            self.require_organizer()
+            data = self.read_json()
+            kind = data.get('type')
+            code = data.get('code')
+            if kind in ('lesson', 'ticket') and (not isinstance(code, str) or not re.fullmatch(CODE_PATTERN, code)):
+                raise QueueError(400, 'Неверный код занятия.')
+            record_id = self.identifier(data.get('id')) if kind in ('ticket', 'subject', 'instructor') else None
+            if kind == 'all' and data.get('confirmation') != 'УДАЛИТЬ ВСЁ':
+                raise QueueError(400, 'Введите УДАЛИТЬ ВСЁ для подтверждения.')
+            store.delete_records(kind, code=code, record_id=record_id)
+            self.respond_json(200, {'deleted': True})
+            return
         if path == '/api/instructors':
-            if not organizer or token:
-                raise QueueError(404, 'Действие не найдено.')
+            self.require_organizer()
             portal = self.server.portal
             origin = portal.origin if portal is not None else None
             if not origin:
@@ -222,16 +250,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == '/api/subjects':
             data = self.read_json()
-            self.respond_json(201, store.create_subject(token, organizer, data.get('title'), data.get('group')))
+            instructor_id = data.get('instructorId')
+            if instructor_id is not None:
+                instructor_id = self.identifier(instructor_id)
+            subject = store.create_subject(token, organizer, data.get('title'), data.get('group'),
+                                           instructor_id=instructor_id)
+            self.respond_json(201, subject)
             return
         if path == '/api/lessons':
+            legacy = not self.server.public_portal and self.server.portal is None
+            if organizer and not legacy and not token:
+                raise QueueError(403, 'Начать занятие может преподаватель из своего кабинета.')
             data = self.read_json()
             subject_id = data.get('subjectId')
             if subject_id is not None:
                 subject_id = self.identifier(subject_id)
-            legacy = not self.server.public_portal and self.server.portal is None
-            lesson = store.create(data.get('title'), demo=data.get('demo') is True,
-                                  subject_id=subject_id, token=token, organizer=organizer or legacy)
+            lesson = store.create(data.get('title'), subject_id=subject_id, token=token, organizer=organizer or legacy)
             self.respond_json(201, lesson)
             return
         match = LESSON.fullmatch(path)

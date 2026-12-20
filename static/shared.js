@@ -54,7 +54,7 @@ export function signOutInstructor() {
   window.location.replace('/');
 }
 
-const TEMPORARY = new Set([429, 502, 503, 504]);
+const TEMPORARY = new Set([408, 429, 500, 502, 503, 504]);
 
 export async function api(path, { body, token, retry = body === undefined } = {}) {
   const headers = {};
@@ -62,28 +62,34 @@ export async function api(path, { body, token, retry = body === undefined } = {}
   if (token) headers.Authorization = `Bearer ${token}`;
 
   async function send() {
-    return fetch(path, {
-      method: body === undefined ? 'GET' : 'POST',
-      body: body === undefined ? undefined : JSON.stringify(body),
-      headers,
-      signal: AbortSignal.timeout(9000),
-    }).catch(() => null);
+    try {
+      const response = await fetch(path, {
+        method: body === undefined ? 'GET' : 'POST',
+        body: body === undefined ? undefined : JSON.stringify(body),
+        headers,
+        signal: AbortSignal.timeout(9000),
+      });
+      if (response.headers.get('X-LabQueue') !== '1') return { retryable: true };
+      const data = await response.json();
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return { retryable: true };
+      return { response, data, retryable: TEMPORARY.has(response.status) };
+    } catch {
+      return { retryable: true };
+    }
   }
 
-  let response = await send();
-  if (retry && (!response || TEMPORARY.has(response.status))) {
+  let result = await send();
+  if (retry && result.retryable) {
     await new Promise((resolve) => setTimeout(resolve, 600 + Math.random() * 400));
-    response = await send();
+    result = await send();
   }
-  if (!response) throw new Error('Не удалось связаться с сервером. Проверьте интернет и попробуйте ещё раз.');
-
-  const data = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = new Error(data?.error ?? 'Сервер временно недоступен. Попробуйте ещё раз.');
-    error.status = response.status;
+  const { response, data, retryable } = result;
+  if (!response?.ok) {
+    const error = new Error(data?.error ?? 'Нет связи с сервером ЛабОчереди.');
+    error.status = response?.status;
+    error.retryable = retryable;
     throw error;
   }
-  if (data === null) throw new Error('Сервер вернул неожиданный ответ. Попробуйте ещё раз.');
   return data;
 }
 
@@ -117,7 +123,7 @@ export async function copyField(field, feedbackId) {
   }
 }
 
-export async function liveState({ load, render, setBusy, interval = 2000 }) {
+export async function liveState({ load, render, setBusy, onUnavailable, interval = 2000 }) {
   let state;
   let currentView;
   let busy = false;
@@ -144,19 +150,30 @@ export async function liveState({ load, render, setBusy, interval = 2000 }) {
     try {
       const next = await load();
       if (version === revision && !busy) apply(next);
-    } catch {
-      if (version === revision) byId('connection').hidden = false;
+    } catch (error) {
+      if (version !== revision) return;
+      if (onUnavailable && (error.status === 403 || error.status === 404)) {
+        window.clearInterval(timer);
+        document.removeEventListener('visibilitychange', refreshVisible);
+        window.removeEventListener('online', refreshVisible);
+        onUnavailable(error);
+      } else {
+        byId('connection').hidden = false;
+      }
     } finally {
       reading = false;
     }
   }
 
+  function refreshVisible() {
+    if (!document.hidden) refresh(true);
+  }
+
   apply(await load());
   setBusy(false, state);
-  window.setInterval(refresh, interval);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refresh(true);
-  });
+  const timer = window.setInterval(refresh, interval);
+  document.addEventListener('visibilitychange', refreshVisible);
+  window.addEventListener('online', refreshVisible);
   return {
     get state() { return state; },
     async change(request, errorId) {

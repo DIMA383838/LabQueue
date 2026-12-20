@@ -59,26 +59,33 @@ async function api(path, { body, token, retry = body === void 0 } = {}) {
   if (body !== void 0) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = `Bearer ${token}`;
   async function send() {
-    return fetch(path, {
-      method: body === void 0 ? "GET" : "POST",
-      body: body === void 0 ? void 0 : JSON.stringify(body),
-      headers,
-      signal: AbortSignal.timeout(9e3)
-    }).catch(() => null);
+    try {
+      const response2 = await fetch(path, {
+        method: body === void 0 ? "GET" : "POST",
+        body: body === void 0 ? void 0 : JSON.stringify(body),
+        headers,
+        signal: AbortSignal.timeout(9e3)
+      });
+      if (response2.headers.get("X-LabQueue") !== "1") return { retryable: true };
+      const data2 = await response2.json();
+      if (!data2 || typeof data2 !== "object" || Array.isArray(data2)) return { retryable: true };
+      return { response: response2, data: data2, retryable: TEMPORARY.has(response2.status) };
+    } catch {
+      return { retryable: true };
+    }
   }
-  let response = await send();
-  if (retry && (!response || TEMPORARY.has(response.status))) {
+  let result = await send();
+  if (retry && result.retryable) {
     await new Promise((resolve) => setTimeout(resolve, 600 + Math.random() * 400));
-    response = await send();
+    result = await send();
   }
-  if (!response) throw new Error("Не удалось связаться с сервером. Проверьте интернет и попробуйте ещё раз.");
-  const data = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = new Error(data?.error ?? "Сервер временно недоступен. Попробуйте ещё раз.");
-    error.status = response.status;
+  const { response, data, retryable } = result;
+  if (!response?.ok) {
+    const error = new Error(data?.error ?? "Нет связи с сервером ЛабОчереди.");
+    error.status = response?.status;
+    error.retryable = retryable;
     throw error;
   }
-  if (data === null) throw new Error("Сервер вернул неожиданный ответ. Попробуйте ещё раз.");
   return data;
 }
 function feedback(id, message) {
@@ -108,7 +115,7 @@ async function copyField(field, feedbackId) {
     feedback(feedbackId, "Ссылка выделена. Скопируйте её через меню браузера или Ctrl+C.");
   }
 }
-async function liveState({ load, render, setBusy, interval = 2e3 }) {
+async function liveState({ load, render, setBusy, onUnavailable, interval = 2e3 }) {
   let state;
   let currentView;
   let busy = false;
@@ -133,18 +140,28 @@ async function liveState({ load, render, setBusy, interval = 2e3 }) {
     try {
       const next = await load();
       if (version === revision && !busy) apply(next);
-    } catch {
-      if (version === revision) byId("connection").hidden = false;
+    } catch (error) {
+      if (version !== revision) return;
+      if (onUnavailable && (error.status === 403 || error.status === 404)) {
+        window.clearInterval(timer);
+        document.removeEventListener("visibilitychange", refreshVisible);
+        window.removeEventListener("online", refreshVisible);
+        onUnavailable(error);
+      } else {
+        byId("connection").hidden = false;
+      }
     } finally {
       reading = false;
     }
   }
+  function refreshVisible() {
+    if (!document.hidden) refresh(true);
+  }
   apply(await load());
   setBusy(false, state);
-  window.setInterval(refresh, interval);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refresh(true);
-  });
+  const timer = window.setInterval(refresh, interval);
+  document.addEventListener("visibilitychange", refreshVisible);
+  window.addEventListener("online", refreshVisible);
   return {
     get state() {
       return state;
@@ -178,7 +195,7 @@ var init_shared = __esm({
     CODE_PATTERN = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/;
     TOKEN_PATTERN = /^[0-9a-f]{48}$/;
     INSTRUCTOR_KEY = "labqueue:instructor";
-    TEMPORARY = /* @__PURE__ */ new Set([429, 502, 503, 504]);
+    TEMPORARY = /* @__PURE__ */ new Set([408, 429, 500, 502, 503, 504]);
     labLabel = (ticket) => `Лабораторная №${ticket.lab}`;
   }
 });
@@ -199,49 +216,107 @@ function queueLink(lesson, label, style) {
   link.href = instructorPath(`/teacher/${lesson.code}`);
   return link;
 }
-function subjectItem(subject, lesson) {
+function deleteButton(label, details, onDelete) {
+  const button = node("button", "button danger", "Удалить");
+  button.type = "button";
+  button.setAttribute("aria-label", label);
+  button.addEventListener("click", () => {
+    if (window.confirm(`${label}? ${details}Действие необратимо.`)) onDelete();
+  });
+  return button;
+}
+function subjectItem(subject, lesson, { canStart = false, remove } = {}) {
   const card = node("article", "subject-item");
   const description = node("div", "subject-description");
   description.append(node("h3", "", subject.title));
   if (subject.group) description.append(node("p", "subtle", subject.group));
-  const actions = node("div", "subject-actions");
+  if (subject.instructorName) description.append(node("p", "subtle", subject.instructorName));
+  const actions = node("div", "subject-actions button-row");
   if (lesson) {
     description.append(node("p", "subject-code", `Код ${lesson.code}`));
     actions.append(queueLink(lesson, "Открыть очередь", "button secondary"));
-  } else {
+  } else if (canStart) {
     const create = node("button", "button secondary", "Начать занятие");
     create.type = "button";
     create.dataset.subject = subject.id;
     create.setAttribute("aria-label", `Начать занятие: ${subject.title}${subject.group ? `, ${subject.group}` : ""}`);
     actions.append(create);
   }
+  if (remove) {
+    const name = [subject.title, subject.group].filter(Boolean).join(" · ");
+    actions.append(deleteButton(
+      `Удалить предмет «${name}»`,
+      "Все занятия и заявки по нему тоже будут удалены. ",
+      () => remove({ type: "subject", id: subject.id }, subject.instructorName ? "managed-subject-error" : "lesson-error")
+    ));
+  }
   card.append(description, actions);
   return card;
 }
-function lessonItem(lesson) {
+function lessonItem(lesson, data, openTickets, remove) {
   const row = node("li");
   const description = node("div", "recent-description");
-  description.append(queueLink(lesson, lesson.title, "text-link"));
+  const title = lesson.ownerId === data.instructor.id ? queueLink(lesson, lesson.title, "text-link") : node("strong", "lesson-title", lesson.title);
+  description.append(title);
+  if (data.organizer) description.append(node("span", "subtle lesson-detail", lesson.instructorName));
   description.append(node("span", "subtle lesson-detail", `${lesson.code} · ${lesson.waiting} в очереди · ${lesson.done} проверено`));
-  row.append(description, node("span", lesson.isOpen ? "pill green" : "pill history-pill", lesson.isOpen ? "Запись открыта" : "Запись закрыта"));
+  const actions = node("div", "lesson-actions");
+  actions.append(node("span", lesson.isOpen ? "pill green" : "pill history-pill", lesson.isOpen ? "Запись открыта" : "Запись закрыта"));
+  if (data.organizer) {
+    const buttons = node("div", "button-row");
+    const tickets = node("button", "button quiet", "Заявки");
+    tickets.type = "button";
+    tickets.addEventListener("click", () => openTickets(lesson));
+    buttons.append(tickets, deleteButton(
+      `Удалить занятие «${lesson.title}» (${lesson.code})`,
+      "Все заявки занятия тоже будут удалены. ",
+      () => remove({ type: "lesson", code: lesson.code }, "recent-error")
+    ));
+    actions.append(buttons);
+  }
+  row.append(description, actions);
   return row;
 }
-function instructorItem(instructor) {
+function instructorItem(instructor, remove) {
   const row = node("li");
   const button = node("button", "button quiet", "Новая ссылка");
   button.type = "button";
   button.dataset.instructor = instructor.id;
   button.setAttribute("aria-label", `Новая ссылка для ${instructor.name}`);
-  row.append(node("strong", "", instructor.name), button);
+  const actions = node("div", "button-row");
+  actions.append(button, deleteButton(
+    `Удалить преподавателя «${instructor.name}»`,
+    "Его личная ссылка перестанет открываться. Его предметы, занятия и заявки тоже будут удалены. ",
+    () => remove({ type: "instructor", id: instructor.id }, "instructor-error")
+  ));
+  row.append(node("strong", "", instructor.name), actions);
   return row;
 }
-async function startDashboard(token) {
+function ticketItem(ticket, code, remove) {
+  const row = node("li");
+  const description = node("div", "recent-description");
+  description.append(
+    node("strong", "", ticket.name),
+    node("span", "subtle lesson-detail", `${labLabel(ticket)} · ${TICKET_STATUS[ticket.status]}`)
+  );
+  row.append(description, deleteButton(
+    `Удалить заявку «${ticket.name}», ${labLabel(ticket)}`,
+    "",
+    () => remove({ type: "ticket", code, id: ticket.id }, "organizer-ticket-error")
+  ));
+  return row;
+}
+async function startDashboard(token, onUnavailable) {
   const load = () => api("/api/dashboard", { token });
   const subjectForm = byId("subject-form");
+  const subjectInstructor = byId("subject-instructor");
+  const subjectSubmit = byId("subject-submit");
   const instructorForm = byId("instructor-form");
   const instructorField = byId("instructor-url");
-  const demo = byId("start-demo");
   const snapshots = /* @__PURE__ */ new Map();
+  const ticketsDialog = byId("organizer-tickets-dialog");
+  let ticketRequest = 0;
+  let selectedCode;
   const connection = document.querySelector("#connection");
   byId("dashboard").prepend(connection);
   function renderList(id, value, build) {
@@ -253,27 +328,58 @@ async function startDashboard(token) {
   function render(data) {
     rememberInstructor(token);
     byId("dashboard-person").textContent = data.instructor.name;
-    document.title = "Кабинет преподавателя — ЛабОчередь";
+    const title = data.organizer ? "Кабинет организатора" : "Кабинет преподавателя";
+    byId("dashboard-title").textContent = title;
+    document.title = `${title} — ЛабОчередь`;
     byId("loading").hidden = true;
     byId("dashboard").hidden = false;
     const origin = data.portal.origin;
     const badge = byId("portal-state");
-    const text = origin ? "Приём через интернет доступен" : "Подключаем интернет";
+    const pending = data.portal.status === "reconnecting" ? "Восстанавливаем интернет-ссылку" : "Подключаем интернет";
+    const text = origin ? "Приём через интернет доступен" : pending;
     if (badge.textContent !== text) badge.textContent = text;
     badge.classList.toggle("live", Boolean(origin));
     const publicLink = byId("public-portal");
     publicLink.hidden = !origin;
     if (origin) publicLink.href = origin;
+    byId("portal-address-changed").hidden = !data.organizer || !origin || !data.portal.addressChanged;
     byId("instructor-panel").hidden = !data.organizer;
+    byId("subject-assignment").hidden = !data.organizer;
+    if (data.organizer) {
+      const selected = subjectInstructor.selectedOptions[0];
+      const placeholder = data.instructors.length ? "Выберите преподавателя" : "Нет преподавателей";
+      renderList(
+        "subject-instructor",
+        [{ id: "", name: placeholder }, ...data.instructors],
+        (instructor) => new Option(instructor.name, instructor.id)
+      );
+      if (selected && [...subjectInstructor.options].some((option) => option.value === selected.value && option.text === selected.text)) {
+        subjectInstructor.value = selected.value;
+      }
+      byId("subject-no-instructors").hidden = Boolean(data.instructors.length);
+    }
+    byId("own-subject-panel").hidden = data.organizer && !data.subjects.length;
+    byId("subjects-heading").textContent = data.organizer ? "Ранее созданные предметы" : "Мои предметы";
     byId("subject-count").textContent = data.subjects.length;
     byId("empty-subjects").hidden = Boolean(data.subjects.length);
-    const openLessons = new Map(data.lessons.filter((lesson) => lesson.isOpen).map((lesson) => [lesson.subjectId, lesson]));
+    const openLessons = new Map(data.lessons.filter((lesson) => lesson.isOpen && lesson.ownerId === data.instructor.id).map((lesson) => [lesson.subjectId, lesson]));
     const subjects = data.subjects.map((subject) => ({ subject, code: openLessons.get(subject.id)?.code }));
-    renderList("subject-list", subjects, ({ subject }) => subjectItem(subject, openLessons.get(subject.id)));
-    byId("recent-panel").hidden = !data.lessons.length;
+    renderList("subject-list", subjects, ({ subject }) => subjectItem(
+      subject,
+      openLessons.get(subject.id),
+      { canStart: !data.organizer, remove: data.organizer && remove }
+    ));
+    byId("managed-subject-panel").hidden = !data.managedSubjects.length;
+    byId("managed-subject-count").textContent = data.managedSubjects.length;
+    renderList("managed-subject-list", data.managedSubjects, (subject) => subjectItem(subject, null, { remove }));
+    byId("recent-heading").textContent = data.organizer ? "Все занятия" : "Занятия";
+    byId("recent-panel").hidden = !data.organizer && !data.lessons.length;
+    byId("recent-empty").hidden = Boolean(data.lessons.length);
     byId("recent-count").textContent = data.lessons.length;
-    renderList("recent-list", data.lessons, lessonItem);
-    renderList("instructor-list", data.instructors, instructorItem);
+    renderList("recent-list", data.lessons, (lesson) => lessonItem(lesson, data, openTickets, remove));
+    renderList("instructor-list", data.instructors, (instructor) => instructorItem(instructor, remove));
+    byId("organizer-reset").hidden = !data.organizer;
+    if (ticketsDialog.open && !data.lessons.some((lesson) => lesson.code === selectedCode)) ticketsDialog.close();
     if (origin && instructorField.value) {
       const current = new URL(instructorField.value);
       if (current.origin !== origin) instructorField.value = new URL(current.pathname + current.hash, origin).href;
@@ -281,35 +387,86 @@ async function startDashboard(token) {
     updateButtons(false, data);
   }
   function updateButtons(busy, data) {
-    for (const button of document.querySelectorAll("#subject-form button, #subject-list button, #start-demo")) {
+    for (const button of document.querySelectorAll("#subject-list button, #dashboard .danger, #organizer-ticket-list button")) {
       button.disabled = busy;
     }
-    for (const button of document.querySelectorAll("#instructor-form button, #instructor-list button")) {
+    for (const button of document.querySelectorAll("#instructor-form button, #instructor-list [data-instructor]")) {
       button.disabled = busy || !data.portal.origin;
     }
+    byId("delete-all").disabled = busy || !(data.subjects.length || data.lessons.length || data.instructors.length);
+    byId("refresh-tickets").disabled = busy;
+    subjectInstructor.disabled = busy || !data.organizer || !data.instructors.length;
+    subjectSubmit.disabled = busy || data.organizer && !data.instructors.length;
   }
-  const live = await liveState({ load, render, setBusy: updateButtons, interval: 2e3 });
+  const live = await liveState({ load, render, setBusy: updateButtons, onUnavailable });
+  async function refreshTickets() {
+    const code = selectedCode;
+    const version = ++ticketRequest;
+    const isCurrent = () => ticketsDialog.open && code === selectedCode && version === ticketRequest;
+    feedback("organizer-ticket-error", "");
+    try {
+      const { tickets } = await api(`/api/organizer/lessons/${code}/tickets`);
+      if (!isCurrent()) return;
+      byId("organizer-ticket-status").textContent = tickets.length ? `Заявок: ${tickets.length}` : "Заявок пока нет.";
+      renderList("organizer-ticket-list", tickets, (ticket) => ticketItem(ticket, code, remove));
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (error.status === 404) ticketsDialog.close();
+      else feedback("organizer-ticket-error", error.message);
+    }
+  }
+  function openTickets(lesson) {
+    selectedCode = lesson.code;
+    byId("organizer-ticket-lesson").textContent = `${lesson.title} · ${lesson.instructorName} · ${lesson.code}`;
+    byId("organizer-ticket-status").textContent = "Загружаем заявки…";
+    snapshots.delete("organizer-ticket-list");
+    byId("organizer-ticket-list").replaceChildren();
+    ticketsDialog.showModal();
+    refreshTickets();
+  }
+  async function remove(body, errorId) {
+    if (body.type === "ticket") ticketRequest += 1;
+    const deleted = await live.change(async () => {
+      await api("/api/organizer/delete", { body });
+      return load();
+    }, errorId);
+    if (deleted && body.type === "ticket" && ticketsDialog.open && selectedCode === body.code) await refreshTickets();
+  }
+  byId("refresh-tickets").addEventListener("click", refreshTickets);
+  byId("delete-all").addEventListener("click", () => {
+    const confirmation = window.prompt("Будут удалены все преподаватели, предметы, занятия и заявки. Кабинет организатора останется доступен. Для подтверждения введите УДАЛИТЬ ВСЁ.");
+    if (confirmation === null) return;
+    if (confirmation !== "УДАЛИТЬ ВСЁ") {
+      feedback("delete-all-error", "Введите УДАЛИТЬ ВСЁ без кавычек, чтобы подтвердить удаление.");
+      return;
+    }
+    remove({ type: "all", confirmation }, "delete-all-error");
+  });
   subjectForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const body = { title: byId("subject-title").value, group: byId("subject-group").value };
+    if (live.state.organizer) body.instructorId = Number(subjectInstructor.value);
+    feedback("subject-success", "");
     const saved = await live.change(async () => {
       await api("/api/subjects", { body, token, retry: true });
       return load();
     }, "subject-error");
-    if (saved) subjectForm.reset();
+    if (saved) {
+      subjectForm.reset();
+      if (live.state.organizer) feedback("subject-success", "Предмет доступен в кабинете преподавателя.");
+    }
   });
-  function beginLesson(body, errorId) {
+  function beginLesson(subjectId) {
     live.change(async () => {
-      const lesson = await api("/api/lessons", { body, token, retry: Boolean(body.subjectId) });
+      const lesson = await api("/api/lessons", { body: { subjectId }, token, retry: true });
       window.location.assign(instructorPath(`/teacher/${lesson.code}`));
       return live.state;
-    }, errorId);
+    }, "lesson-error");
   }
   byId("subject-list").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-subject]");
-    if (button) beginLesson({ subjectId: Number(button.dataset.subject) }, "lesson-error");
+    if (button) beginLesson(Number(button.dataset.subject));
   });
-  demo.addEventListener("click", () => beginLesson({ demo: true }, "demo-error"));
   async function issueInvite(body) {
     return live.change(async () => {
       const { instructor, url } = await api("/api/instructors", { body });
@@ -333,9 +490,17 @@ async function startDashboard(token) {
   instructorField.addEventListener("click", () => instructorField.select());
   byId("copy-instructor").addEventListener("click", () => copyField(instructorField, "copy-instructor-feedback"));
 }
+var TICKET_STATUS;
 var init_dashboard = __esm({
   "static/dashboard.js"() {
     init_shared();
+    TICKET_STATUS = {
+      waiting: "В очереди",
+      called: "На проверке",
+      done: "Проверено",
+      missed: "Вызов пропущен",
+      left: "Вышел из очереди"
+    };
   }
 });
 
@@ -372,7 +537,7 @@ function ticketRow(ticket, position) {
   row.append(trailing);
   return row;
 }
-async function startTeacher(code, instructorToken2) {
+async function startTeacher(code, instructorToken2, onUnavailable) {
   const isPublic = document.body.dataset.mode === "public";
   const fragment = window.location.hash.slice(1);
   const token = isPublic ? instructorToken2 : TOKEN_PATTERN.test(fragment) ? fragment : null;
@@ -428,6 +593,7 @@ async function startTeacher(code, instructorToken2) {
   const live = await liveState({
     load: () => api(`${endpoint}/teacher`, { token }),
     render,
+    onUnavailable,
     setBusy: (busy) => {
       for (const id of buttons) byId(id).disabled = busy;
     }
@@ -471,7 +637,7 @@ function ticketStatus(ticket) {
 function newToken() {
   return Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
-async function startStudent(code) {
+async function startStudent(code, onUnavailable) {
   const key = `labqueue:student:${code}`;
   let token = readStorage(key);
   let showForm = false;
@@ -514,6 +680,7 @@ async function startStudent(code) {
   const live = await liveState({
     load: () => api(endpoint, { token }),
     render,
+    onUnavailable,
     setBusy: (busy) => {
       joinButton.disabled = busy;
       leaveButton.disabled = busy;
@@ -600,27 +767,36 @@ async function main() {
     navigation.hidden = false;
   }
   if (teacherPage && token) byId("sign-out").addEventListener("click", signOutInstructor);
-  try {
-    if (role === "dashboard") {
-      const { startDashboard: startDashboard2 } = await Promise.resolve().then(() => (init_dashboard(), dashboard_exports));
-      await startDashboard2(token);
-    } else if (role === "teacher") {
-      const { startTeacher: startTeacher2 } = await Promise.resolve().then(() => (init_teacher(), teacher_exports));
-      await startTeacher2(code, token);
-      navigation.href = instructorPath("/dashboard");
-    } else {
-      const { startStudent: startStudent2 } = await Promise.resolve().then(() => (init_student(), student_exports));
-      await startStudent2(code);
-    }
-    if (teacherPage && token) byId("sign-out").hidden = false;
-  } catch (error) {
-    byId("loading").hidden = true;
+  function showUnavailable(error) {
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    for (const id of ["loading", "dashboard", "lesson", "connection"]) byId(id).hidden = true;
     byId("unavailable").hidden = false;
-    byId("unavailable-message").textContent = error.message;
+    byId("unavailable-message").textContent = error.retryable ? `${error.message} Восстанавливаем связь автоматически.` : error.message;
     if (role === "dashboard") document.querySelector("#unavailable h1").textContent = "Доступ к кабинету";
     byId("unavailable-back").href = privatePortal ? "/dashboard" : "/";
     byId("unavailable-retry").hidden = error.status === 403 || error.status === 404;
-    byId("unavailable-retry").addEventListener("click", () => window.location.reload());
   }
+  byId("unavailable-retry").addEventListener("click", () => window.location.reload());
+  async function connect() {
+    try {
+      if (role === "dashboard") {
+        const { startDashboard: startDashboard2 } = await Promise.resolve().then(() => (init_dashboard(), dashboard_exports));
+        await startDashboard2(token, showUnavailable);
+      } else if (role === "teacher") {
+        const { startTeacher: startTeacher2 } = await Promise.resolve().then(() => (init_teacher(), teacher_exports));
+        await startTeacher2(code, token, showUnavailable);
+        navigation.href = instructorPath("/dashboard");
+      } else {
+        const { startStudent: startStudent2 } = await Promise.resolve().then(() => (init_student(), student_exports));
+        await startStudent2(code, showUnavailable);
+      }
+      byId("unavailable").hidden = true;
+      if (teacherPage && token) byId("sign-out").hidden = false;
+    } catch (error) {
+      showUnavailable(error);
+      if (error.retryable) window.setTimeout(connect, 4e3);
+    }
+  }
+  await connect();
 }
 main();

@@ -66,7 +66,7 @@
       <div class="hero dashboard-hero">
         <div class="hero-content">
           <p class="role-label" id="dashboard-person"></p>
-          <h1>Кабинет преподавателя</h1>
+          <h1 id="dashboard-title">Кабинет преподавателя</h1>
           <div class="hero-meta">
             <span class="pill" id="portal-state" role="status">Подключаем интернет</span>
             <a class="hero-link" id="public-portal" target="_blank" rel="noopener" hidden>Страница для студентов <span aria-hidden="true">↗</span></a>
@@ -75,9 +75,11 @@
         <div class="hero-pattern" aria-hidden="true"><i></i><i></i><i></i></div>
       </div>
 
+      <p class="connection" id="portal-address-changed" role="status" hidden>Интернет-адрес изменился. Для преподавателей нажмите «Новая ссылка». Для студентов откройте занятие в кабинете преподавателя и покажите новый QR-код.</p>
+
       <div class="dashboard-grid">
         <div class="board-column">
-          <section class="panel subject-panel" aria-labelledby="subjects-heading">
+          <section class="panel subject-panel" id="own-subject-panel" aria-labelledby="subjects-heading">
             <div class="section-heading"><h2 id="subjects-heading">Мои предметы</h2><span class="count" id="subject-count">0</span></div>
             <div class="empty-state" id="empty-subjects" hidden>
               <p>Добавьте первый предмет</p>
@@ -89,7 +91,15 @@
 
           <section class="panel recent-panel" id="recent-panel" aria-labelledby="recent-heading" hidden>
             <div class="section-heading"><h2 id="recent-heading">Занятия</h2><span class="count" id="recent-count">0</span></div>
+            <p class="subtle" id="recent-empty" hidden>Занятий пока нет.</p>
             <ul class="recent-list" id="recent-list"></ul>
+            <p class="feedback" id="recent-error" role="alert" hidden></p>
+          </section>
+
+          <section class="panel subject-panel" id="managed-subject-panel" aria-labelledby="managed-subject-heading" hidden>
+            <div class="section-heading"><h2 id="managed-subject-heading">Предметы преподавателей</h2><span class="count" id="managed-subject-count">0</span></div>
+            <div class="subject-list" id="managed-subject-list"></div>
+            <p class="feedback" id="managed-subject-error" role="alert" hidden></p>
           </section>
 
           <section class="panel action-panel instructor-panel" id="instructor-panel" aria-labelledby="instructor-heading" hidden>
@@ -111,21 +121,27 @@
           <section class="panel action-panel" aria-labelledby="new-subject-heading">
             <h2 id="new-subject-heading">Добавить предмет</h2>
             <form id="subject-form" class="form-stack">
+              <div class="subject-assignment" id="subject-assignment" hidden>
+                <label for="subject-instructor">Преподаватель</label>
+                <select id="subject-instructor" name="instructor" required disabled></select>
+                <p class="subtle" id="subject-no-instructors" hidden>Сначала <a href="#instructor-name">добавьте преподавателя</a>.</p>
+              </div>
               <label for="subject-title">Название предмета</label>
               <input id="subject-title" name="title" maxlength="70" required placeholder="Программирование">
               <label for="subject-group">Группа <span class="optional">необязательно</span></label>
               <input id="subject-group" name="group" maxlength="35" placeholder="ИВТ-21">
               <p class="feedback" id="subject-error" role="alert" hidden></p>
-              <button type="submit" class="button primary">Добавить предмет <span aria-hidden="true">+</span></button>
+              <p class="feedback" id="subject-success" role="status" hidden></p>
+              <button type="submit" class="button primary" id="subject-submit">Добавить предмет <span aria-hidden="true">+</span></button>
             </form>
           </section>
 
-          <section class="panel action-panel demo-panel" aria-labelledby="demo-heading">
-            <h2 id="demo-heading">Демо для защиты</h2>
-            <p class="subtle">Откроется очередь с одной тестовой заявкой.</p>
-            <button type="button" class="button secondary" id="start-demo">Открыть демо <span aria-hidden="true">↗</span></button>
-            <p class="feedback" id="demo-error" role="alert" hidden></p>
-          </section>
+          <details class="panel action-panel organizer-reset" id="organizer-reset" hidden>
+            <summary>Очистка базы</summary>
+            <p class="subtle">Удаляет всех преподавателей, предметы, занятия и заявки. Кабинет организатора продолжит работать.</p>
+            <button type="button" class="button danger" id="delete-all">Удалить все данные</button>
+            <p class="feedback" id="delete-all-error" role="alert" hidden></p>
+          </details>
         </aside>
       </div>
     </section>
@@ -267,6 +283,17 @@
     <input id="instructor-url" type="url" readonly>
     <button class="button primary" id="copy-instructor" type="button">Скопировать ссылку</button>
     <p class="feedback" id="copy-instructor-feedback" role="status" hidden></p>
+  </dialog>
+  <dialog class="dialog organizer-tickets-dialog" id="organizer-tickets-dialog" aria-labelledby="organizer-ticket-title">
+    <div class="dialog-actions">
+      <button class="button quiet" id="refresh-tickets" type="button">Обновить</button>
+      <form method="dialog"><button class="button quiet" type="submit" autofocus>Закрыть</button></form>
+    </div>
+    <h2 id="organizer-ticket-title">Заявки занятия</h2>
+    <p class="subtle" id="organizer-ticket-lesson"></p>
+    <p class="feedback" id="organizer-ticket-status" role="status"></p>
+    <p class="feedback" id="organizer-ticket-error" role="alert" hidden></p>
+    <ul class="recent-list" id="organizer-ticket-list"></ul>
   </dialog>
 </body>
 </html>

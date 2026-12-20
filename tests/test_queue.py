@@ -43,8 +43,8 @@ class QueueTests(unittest.TestCase):
             data = response.read()
             return data if raw else json.loads(data)
 
-    def create(self, demo=False):
-        lesson = self.request('/api/lessons', {'title': 'Программирование', 'demo': demo}, status=201)
+    def create(self):
+        lesson = self.request('/api/lessons', {'title': 'Программирование'}, status=201)
         return f"/api/lessons/{lesson['code']}", lesson['teacherToken']
 
     def join(self, url, token, name='Алексей', lab=4, status=200):
@@ -53,9 +53,10 @@ class QueueTests(unittest.TestCase):
     def manage(self, url, teacher, action, ticket_id=None, status=200):
         return self.request(url + '/manage', {'action': action, 'ticketId': ticket_id}, teacher, status=status)
 
-    def test_complete_demo_flow(self):
-        url, teacher = self.create(demo=True)
-        first = self.request(url + '/teacher', token=teacher)['waiting'][0]
+    def test_complete_queue_flow(self):
+        url, teacher = self.create()
+        self.assertEqual([], self.request(url + '/teacher', token=teacher)['waiting'])
+        first = self.join(url, 'e' * 48, name='Анна', lab=3)['ticket']
         student = 'a' * 48
         own = self.join(url, student)['ticket']
         self.assertEqual(1, own['ahead'])
@@ -118,6 +119,7 @@ class QueueTests(unittest.TestCase):
         self.join(url, student, lab=100, status=400)
         self.join(url, student, name='  ', status=400)
         self.request('/api/lessons', {'title': ' '}, status=400)
+        self.request('/api/lessons', {'demo': True}, status=400)
         self.assertIn(b'<!doctype html>', self.request('/student/' + url.rsplit('/', 1)[1], raw=True))
         self.assertTrue(self.request(url + '/qr.png', raw=True).startswith(b'\x89PNG\r\n\x1a\n'))
 

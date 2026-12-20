@@ -33,7 +33,7 @@ function ticketRow(ticket, position) {
   return row;
 }
 
-export async function startTeacher(code, instructorToken) {
+export async function startTeacher(code, instructorToken, onUnavailable) {
   const isPublic = document.body.dataset.mode === 'public';
   const fragment = window.location.hash.slice(1);
   const token = isPublic ? instructorToken : (TOKEN_PATTERN.test(fragment) ? fragment : null);
@@ -93,6 +93,7 @@ export async function startTeacher(code, instructorToken) {
   const live = await liveState({
     load: () => api(`${endpoint}/teacher`, { token }),
     render,
+    onUnavailable,
     setBusy: (busy) => {
       for (const id of buttons) byId(id).disabled = busy;
     },

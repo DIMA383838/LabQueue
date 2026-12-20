@@ -147,43 +147,109 @@ class QueueStore:
             raise QueueError(403, 'Эта очередь принадлежит другому преподавателю.')
         return lesson
 
-    def create_subject(self, token, organizer, title, group):
+    def create_subject(self, token, organizer, title, group, *, instructor_id=None):
         title = clean_text(title, 'Предмет', 70)
         group = clean_text(group, 'Группа', 35) if isinstance(group, str) and group.strip() else ''
         identity = f'{title.casefold()}\n{group.casefold()}'
         with self.transaction(write=True) as db:
-            instructor = self.instructor(db, token, organizer)
+            owner = self.instructor(db, token, organizer)['id']
+            if owner == ORGANIZER_ID:
+                if instructor_id is None:
+                    raise QueueError(400, 'Выберите преподавателя для предмета.')
+                selected = db.execute('SELECT id FROM instructors WHERE id = ? AND id != ?',
+                                      (instructor_id, ORGANIZER_ID)).fetchone()
+                if selected is None:
+                    raise QueueError(404, 'Преподаватель не найден. Выберите другого преподавателя.')
+                owner = selected['id']
+            elif instructor_id is not None:
+                raise QueueError(403, 'Назначать преподавателя на предмет может только организатор.')
             db.execute('''
                 INSERT INTO subjects (owner_id, title, group_name, identity) VALUES (?, ?, ?, ?)
                 ON CONFLICT(owner_id, identity) DO NOTHING
-            ''', (instructor['id'], title, group, identity))
+            ''', (owner, title, group, identity))
             row = db.execute('''
                 SELECT id, title, group_name AS "group" FROM subjects WHERE owner_id = ? AND identity = ?
-            ''', (instructor['id'], identity)).fetchone()
+            ''', (owner, identity)).fetchone()
             return dict(row)
 
     def dashboard(self, token, organizer):
         with self.transaction() as db:
             instructor = self.instructor(db, token, organizer)
             owner = instructor['id']
+            is_organizer = organizer and owner == ORGANIZER_ID
             subjects = [dict(row) for row in db.execute('''
                 SELECT id, title, group_name AS "group" FROM subjects WHERE owner_id = ? ORDER BY id DESC
             ''', (owner,))]
-            lessons = [dict(row) for row in db.execute('''
+            lesson_filter = '' if is_organizer else 'WHERE l.owner_id = ?'
+            lesson_params = () if is_organizer else (owner,)
+            lessons = [dict(row) for row in db.execute(f'''
                 SELECT l.code, l.title, l.subject_id AS subjectId, l.is_open AS isOpen,
+                    l.owner_id AS ownerId, i.name AS instructorName,
                     SUM(CASE WHEN t.status = 'waiting' THEN 1 ELSE 0 END) AS waiting,
                     SUM(CASE WHEN t.status = 'called' THEN 1 ELSE 0 END) AS called,
                     SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) AS done
-                FROM lessons l LEFT JOIN tickets t ON l.code = t.lesson_code
-                WHERE l.owner_id = ? GROUP BY l.code ORDER BY l.is_open DESC, l.rowid DESC
-            ''', (owner,))]
+                FROM lessons l JOIN instructors i ON i.id = l.owner_id
+                LEFT JOIN tickets t ON l.code = t.lesson_code
+                {lesson_filter}
+                GROUP BY l.code ORDER BY l.is_open DESC, l.rowid DESC
+            ''', lesson_params)]
             instructors = []
-            if organizer and owner == ORGANIZER_ID:
+            managed_subjects = []
+            if is_organizer:
                 instructors = [dict(row) for row in db.execute('''
                     SELECT id, name FROM instructors WHERE id != ? ORDER BY id DESC
                 ''', (ORGANIZER_ID,))]
+                managed_subjects = [dict(row) for row in db.execute('''
+                    SELECT s.id, s.title, s.group_name AS "group", i.name AS instructorName
+                    FROM subjects s JOIN instructors i ON i.id = s.owner_id
+                    WHERE s.owner_id != ? ORDER BY s.id DESC
+                ''', (ORGANIZER_ID,))]
             return {'instructor': dict(instructor), 'subjects': subjects, 'lessons': lessons,
-                    'instructors': instructors, 'organizer': organizer and owner == ORGANIZER_ID}
+                    'instructors': instructors, 'managedSubjects': managed_subjects, 'organizer': is_organizer}
+
+    def organizer_tickets(self, code):
+        with self.transaction() as db:
+            self.lesson(db, code)
+            return [dict(row) for row in db.execute('''
+                SELECT id, name, lab, status FROM tickets WHERE lesson_code = ? ORDER BY id DESC
+            ''', (code,))]
+
+    @staticmethod
+    def delete_lessons(db, predicate, parameters):
+        db.execute(f'''
+            DELETE FROM tickets WHERE lesson_code IN (SELECT code FROM lessons WHERE {predicate})
+        ''', parameters)
+        return db.execute(f'DELETE FROM lessons WHERE {predicate}', parameters).rowcount
+
+    def delete_records(self, kind, *, code=None, record_id=None):
+        with self.transaction(write=True) as db:
+            if kind == 'ticket':
+                if not db.execute('DELETE FROM tickets WHERE lesson_code = ? AND id = ?',
+                                  (code, record_id)).rowcount:
+                    raise QueueError(404, 'Заявка не найдена.')
+            elif kind == 'lesson':
+                if not self.delete_lessons(db, 'code = ?', (code,)):
+                    raise QueueError(404, 'Занятие не найдено.')
+            elif kind == 'subject':
+                self.delete_lessons(db, 'subject_id = ?', (record_id,))
+                if not db.execute('DELETE FROM subjects WHERE id = ?', (record_id,)).rowcount:
+                    raise QueueError(404, 'Предмет не найден.')
+            elif kind == 'instructor':
+                if record_id == ORGANIZER_ID:
+                    raise QueueError(403, 'Кабинет организатора нельзя удалить.')
+                self.delete_lessons(db, '''
+                    owner_id = ? OR subject_id IN (SELECT id FROM subjects WHERE owner_id = ?)
+                ''', (record_id, record_id))
+                db.execute('DELETE FROM subjects WHERE owner_id = ?', (record_id,))
+                if not db.execute('DELETE FROM instructors WHERE id = ?', (record_id,)).rowcount:
+                    raise QueueError(404, 'Преподаватель не найден.')
+            elif kind == 'all':
+                db.execute('DELETE FROM tickets')
+                db.execute('DELETE FROM lessons')
+                db.execute('DELETE FROM subjects')
+                db.execute('DELETE FROM instructors WHERE id != ?', (ORGANIZER_ID,))
+            else:
+                raise QueueError(400, 'Неизвестный тип записи.')
 
     def issue_instructor(self, name, instructor_id=None):
         token = secrets.token_hex(24)
@@ -201,8 +267,7 @@ class QueueStore:
                 db.execute('UPDATE instructors SET token_hash = ? WHERE id = ?', (token_hash(token), instructor_id))
         return {'id': instructor_id, 'name': name, 'token': token}
 
-    def create(self, title, demo=False, *, subject_id=None, token='', organizer=True):
-        demo = demo and subject_id is None
+    def create(self, title, *, subject_id=None, token='', organizer=True):
         legacy_token = secrets.token_hex(24)
         with self.transaction(write=True) as db:
             owner = self.instructor(db, token, organizer)['id']
@@ -218,7 +283,7 @@ class QueueStore:
                     return dict(existing)
                 title = ' · '.join(part for part in (subject['title'], subject['group_name']) if part)
             else:
-                title = 'Программирование · ИВТ-21' if demo else clean_text(title, 'Название занятия', 80)
+                title = clean_text(title, 'Название занятия', 80)
             while True:
                 code = ''.join(secrets.choice(CODE_ALPHABET) for _ in range(6))
                 cursor = db.execute('''
@@ -228,8 +293,6 @@ class QueueStore:
                 ''', (code, title, token_hash(legacy_token), now(), owner, subject_id))
                 if cursor.rowcount:
                     break
-            if demo:
-                self.insert_ticket(db, code, secrets.token_hex(24), 'Анна Смирнова', 3)
         return {'code': code, 'title': title, 'teacherToken': legacy_token}
 
     @staticmethod
